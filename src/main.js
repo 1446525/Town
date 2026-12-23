@@ -10,13 +10,21 @@ const stage = document.getElementById('stage');
 
 const renderer = new THREE.WebGLRenderer({
   antialias: true,
-  powerPreference: 'high-performance'
+  powerPreference: 'high-performance',
+  // Lets the game copy the picture into a small snapshot for the AI at any
+  // moment, not only while the frame is being drawn.
+  preserveDrawingBuffer: true
 });
 
 // Phones report a device pixel ratio of 3, which means rendering nine times the
 // pixels for a difference nobody can see and a frame rate everybody can.
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setClearColor(themeColor('--bg'));
+// Filmic tone mapping and sRGB output keep the lit colours rich instead of
+// washing the bright faces out to flat white.
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
 stage.appendChild(renderer.domElement);
 
 const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 500);
