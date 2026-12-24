@@ -23,6 +23,9 @@ const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const GROQ_MODELS_URL = 'https://api.groq.com/openai/v1/models';
 const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models';
+// NVIDIA's build.nvidia.com NIM API speaks the same OpenAI chat shape.
+const NVIDIA_URL = 'https://integrate.api.nvidia.com/v1/chat/completions';
+const NVIDIA_MODELS_URL = 'https://integrate.api.nvidia.com/v1/models';
 const HORDE_URL = 'https://oai.aihorde.net/v1/chat/completions';
 const HORDE_MODELS_URL = 'https://oai.aihorde.net/v1/models';
 // The key AI Horde hands out to anyone who has not registered.
@@ -41,6 +44,7 @@ const DEFAULTS = {
   enabled: false,
   groqOn: true,
   openRouterOn: true,
+  nvidiaOn: true,
   hordeOn: true,
   groqKey: '',
   groqModel: '',
@@ -48,6 +52,9 @@ const DEFAULTS = {
   openRouterKey: '',
   openRouterModel: '',
   openRouterModelName: '',
+  nvidiaKey: '',
+  nvidiaModel: '',
+  nvidiaModelName: '',
   hordeKey: '',
   hordeModel: ''
 };
@@ -132,6 +139,44 @@ export async function fetchGroqModels(apiKey) {
     return vision.length > 0 ? vision : FALLBACK_GROQ_MODELS;
   } catch {
     return FALLBACK_GROQ_MODELS;
+  }
+}
+
+/// Whether an NVIDIA NIM model can look at a picture sent with the prompt.
+export function isNvidiaVisionModel(id) {
+  return /vision|vl|multimodal|gemma-3|llama-4-(scout|maverick)|nemotron.*(vl|vision)|cosmos/i.test(String(id || ''));
+}
+
+// NVIDIA's vision models, known when the game was written. The live list is
+// fetched with the player's key when the menu opens.
+export const FALLBACK_NVIDIA_MODELS = [
+  { id: 'meta/llama-3.2-90b-vision-instruct', name: 'meta/llama-3.2-90b-vision-instruct' },
+  { id: 'meta/llama-3.2-11b-vision-instruct', name: 'meta/llama-3.2-11b-vision-instruct' },
+  { id: 'microsoft/phi-4-multimodal-instruct', name: 'microsoft/phi-4-multimodal-instruct' },
+  { id: 'google/gemma-3-27b-it', name: 'google/gemma-3-27b-it' },
+  { id: 'qwen/qwen2.5-vl-72b-instruct', name: 'qwen/qwen2.5-vl-72b-instruct' }
+].map((model) => ({ ...model, short: shortModelName(model.id) }));
+
+/// The live list of NVIDIA NIM vision models for this key, or the built-in
+/// list when there is no key yet or NVIDIA cannot be reached.
+export async function fetchNvidiaModels(apiKey) {
+  const key = (apiKey || '').trim();
+  if (!key) return FALLBACK_NVIDIA_MODELS;
+  try {
+    const response = await fetch(NVIDIA_MODELS_URL, {
+      headers: { authorization: `Bearer ${key}` }
+    });
+    if (!response.ok) return FALLBACK_NVIDIA_MODELS;
+    const data = await response.json();
+    const items = (data && data.data) || [];
+    const vision = items
+      // Only models that can look at a picture answer the snapshot.
+      .filter((model) => model && model.id && isNvidiaVisionModel(model.id))
+      .map((model) => ({ id: model.id, name: model.id, short: shortModelName(model.id) }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return vision.length > 0 ? vision : FALLBACK_NVIDIA_MODELS;
+  } catch {
+    return FALLBACK_NVIDIA_MODELS;
   }
 }
 
@@ -232,7 +277,7 @@ export function parseActions(text) {
   return [];
 }
 
-/// Is this provider switched on and set up to answer? Any of the three can
+/// Is this provider switched on and set up to answer? Any of the four can
 /// be turned off in the menu; AI Horde needs no key, just a model.
 function readyProvider(id, settings) {
   if (id === 'groq') {
@@ -242,6 +287,10 @@ function readyProvider(id, settings) {
   if (id === 'openrouter') {
     return settings.openRouterOn !== false &&
       Boolean((settings.openRouterKey || '').trim() && (settings.openRouterModel || '').trim());
+  }
+  if (id === 'nvidia') {
+    return settings.nvidiaOn !== false &&
+      Boolean((settings.nvidiaKey || '').trim() && (settings.nvidiaModel || '').trim());
   }
   return settings.hordeOn !== false && Boolean((settings.hordeModel || '').trim());
 }
@@ -402,6 +451,26 @@ async function askOpenRouter(settings, state, image, signal) {
   return { actions: parseActions(readReply(data)), wait: 0, reply: readReply(data) };
 }
 
+async function askNvidia(settings, state, image, signal) {
+  const model = settings.nvidiaModel.trim();
+  const { data } = await postJSON(
+    NVIDIA_URL,
+    { authorization: `Bearer ${settings.nvidiaKey.trim()}` },
+    {
+      model,
+      max_tokens: 64,
+      temperature: 0,
+      messages: [
+        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'user', content: withPicture(state, image) }
+      ]
+    },
+    signal,
+    'NVIDIA'
+  );
+  return { actions: parseActions(readReply(data)), wait: 0, reply: readReply(data) };
+}
+
 async function askHorde(settings, state, signal) {
   const key = (settings.hordeKey || '').trim() || HORDE_ANONYMOUS_KEY;
   // AI Horde answers slowly from a queue of volunteer workers, so it gets
@@ -425,15 +494,15 @@ async function askHorde(settings, state, signal) {
 }
 
 /// Asks for the next letters from a picture of the game (a data URL, or null)
-/// and the town report. Groq is asked first, then OpenRouter, then AI Horde;
-/// a provider that is cooling down after a rate limit is skipped, and a
-/// provider that fails hands the turn on to the next one.
+/// and the town report. Groq is asked first, then OpenRouter, then NVIDIA,
+/// then AI Horde; a provider that is cooling down after a rate limit is
+/// skipped, and a provider that fails hands the turn on to the next one.
 ///
 /// `cool` maps each provider to the game time it may be tried again, and
 /// `now` is the game clock. Returns { actions, wait, provider }.
 /// Throws an Error with a readable message when no provider answered.
 export async function requestAction(settings, state, image, cool, now, signal) {
-  const order = ['groq', 'openrouter', 'horde'];
+  const order = ['groq', 'openrouter', 'nvidia', 'horde'];
   const errors = [];
   let soonest = 0;
 
@@ -452,7 +521,9 @@ export async function requestAction(settings, state, image, cool, now, signal) {
         ? await askGroq(settings, state, image, signal)
         : id === 'openrouter'
           ? await askOpenRouter(settings, state, image, signal)
-          : await askHorde(settings, state, signal);
+          : id === 'nvidia'
+            ? await askNvidia(settings, state, image, signal)
+            : await askHorde(settings, state, signal);
       return { ...result, provider: id };
     } catch (error) {
       errors.push(error);

@@ -11,8 +11,8 @@ import { haptic } from '../haptics.js';
 import { startAudio, stopAudio, footstep, whoosh, chime } from '../sound.js';
 import {
   loadSettings, saveSettings, requestAction,
-  fetchGroqModels, fetchOpenRouterModels, fetchHordeModels,
-  FALLBACK_GROQ_MODELS, FALLBACK_OPENROUTER_MODELS, shortModelName
+  fetchGroqModels, fetchOpenRouterModels, fetchNvidiaModels, fetchHordeModels,
+  FALLBACK_GROQ_MODELS, FALLBACK_OPENROUTER_MODELS, FALLBACK_NVIDIA_MODELS, shortModelName
 } from '../ai.js';
 import { buildTown, createPlayer, BOUND } from '../town.js';
 
@@ -181,13 +181,14 @@ export class TownScene extends Scene {
     const ready = Boolean(
       (settings.groqOn !== false && settings.groqKey && settings.groqModel) ||
       (settings.openRouterOn !== false && settings.openRouterKey && settings.openRouterModel) ||
+      (settings.nvidiaOn !== false && settings.nvidiaKey && settings.nvidiaModel) ||
       (settings.hordeOn !== false && settings.hordeModel)
     );
     this.ai = {
       settings,
       enabled: settings.enabled && ready,
       provider: '',
-      cool: { groq: 0, openrouter: 0, horde: 0 },
+      cool: { groq: 0, openrouter: 0, nvidia: 0, horde: 0 },
       command: null,
       queue: [],
       stepAt: 0,
@@ -206,11 +207,14 @@ export class TownScene extends Scene {
 
     this.groqModels = FALLBACK_GROQ_MODELS;
     this.openRouterModels = FALLBACK_OPENROUTER_MODELS;
+    this.nvidiaModels = FALLBACK_NVIDIA_MODELS;
     this.hordeModels = [];
     this.groqLoading = false;
     this.groqKeyLoaded = '';
     this.openRouterLoading = false;
     this.openRouterLoaded = false;
+    this.nvidiaLoading = false;
+    this.nvidiaKeyLoaded = '';
     this.hordeLoading = false;
     this.hordeKeyLoaded = null;
 
@@ -219,6 +223,7 @@ export class TownScene extends Scene {
     this.bindKeys();
     this.loadGroqModels();
     this.loadOpenRouterModels();
+    this.loadNvidiaModels();
     this.loadHordeModels();
 
     this.avatar.group.position.set(this.player.x, 0, this.player.z);
@@ -349,8 +354,8 @@ export class TownScene extends Scene {
 
     const help = document.createElement('p');
     help.textContent =
-      'Groq is asked first, then OpenRouter, then AI Horde, so when one runs into a rate limit the next one takes over. ' +
-      'Untick any you do not want (you can turn two off and keep just one). AI Horde works without a key on its anonymous queue. ' +
+      'Groq is asked first, then OpenRouter, then NVIDIA, then AI Horde, so when one runs into a rate limit the next one takes over. ' +
+      'Untick any you do not want. NVIDIA keys start with nvapi- and come from build.nvidia.com. AI Horde works without a key on its anonymous queue. ' +
       'Each turn sends a small picture of the town with a short report, and prompts go out about every 6.5 seconds. ' +
       'Keys stay on this device and are sent only to their own provider.';
 
@@ -383,6 +388,11 @@ export class TownScene extends Scene {
     this.fieldOpenRouterModel = document.createElement('select');
     const openRouterSwitch = switchFor('Use OpenRouter');
     this.fieldOpenRouterOn = openRouterSwitch.input;
+
+    this.fieldNvidiaKey = keyInput('nvapi-...');
+    this.fieldNvidiaModel = document.createElement('select');
+    const nvidiaSwitch = switchFor('Use NVIDIA');
+    this.fieldNvidiaOn = nvidiaSwitch.input;
 
     this.fieldHordeKey = keyInput('Optional — empty uses the anonymous queue');
     this.fieldHordeModel = document.createElement('select');
@@ -421,6 +431,7 @@ export class TownScene extends Scene {
     test.addEventListener('click', () => this.testAI());
     // Typing a key in reloads the model list for that key.
     this.fieldGroqKey.addEventListener('change', () => this.loadGroqModels());
+    this.fieldNvidiaKey.addEventListener('change', () => this.loadNvidiaModels());
     this.fieldHordeKey.addEventListener('change', () => this.loadHordeModels());
     overlay.addEventListener('pointerdown', (event) => {
       if (event.target === overlay) this.closeSettings();
@@ -435,6 +446,9 @@ export class TownScene extends Scene {
       field('OpenRouter API key', this.fieldOpenRouterKey),
       field('OpenRouter free vision model', this.fieldOpenRouterModel),
       openRouterSwitch.label,
+      field('NVIDIA API key', this.fieldNvidiaKey),
+      field('NVIDIA vision model', this.fieldNvidiaModel),
+      nvidiaSwitch.label,
       field('AI Horde API key (optional)', this.fieldHordeKey),
       field('AI Horde model', this.fieldHordeModel),
       hordeSwitch.label,
@@ -469,6 +483,7 @@ export class TownScene extends Scene {
     const settings = this.ai.settings;
     this.fillModelSelect(this.fieldGroqModel, this.groqModels, settings.groqModel);
     this.fillModelSelect(this.fieldOpenRouterModel, this.openRouterModels, settings.openRouterModel);
+    this.fillModelSelect(this.fieldNvidiaModel, this.nvidiaModels, settings.nvidiaModel);
     this.fillModelSelect(this.fieldHordeModel, this.hordeModels, settings.hordeModel);
   }
 
@@ -505,6 +520,41 @@ export class TownScene extends Scene {
       })
       .finally(() => {
         this.groqLoading = false;
+      });
+  }
+
+  /// Fetches the live list of NVIDIA NIM vision models for the key in the
+  /// menu (or the saved key). The built-in list shows until it arrives, or if
+  /// NVIDIA cannot be reached.
+  loadNvidiaModels() {
+    const key = (this.settingsOpen ? this.fieldNvidiaKey.value : this.ai.settings.nvidiaKey || '').trim();
+    if (!key) return;
+    if (this.nvidiaLoading || key === this.nvidiaKeyLoaded) return;
+    this.nvidiaLoading = true;
+    this.nvidiaKeyLoaded = key;
+    fetchNvidiaModels(key)
+      .then((models) => {
+        if (!this.alive || !Array.isArray(models) || models.length === 0) return;
+        this.nvidiaModels = models;
+        if (this.settingsOpen) {
+          const current = this.fieldNvidiaModel.value;
+          const valid = models.some((model) => model.id === current);
+          this.fillModelSelect(this.fieldNvidiaModel, models, valid ? current : models[0].id);
+        } else {
+          const saved = this.ai.settings;
+          if (!models.some((model) => model.id === saved.nvidiaModel)) {
+            saved.nvidiaModel = models[0].id;
+            saved.nvidiaModelName = models[0].short;
+            saveSettings(saved);
+          }
+          this.fillModelSelect(this.fieldNvidiaModel, models, saved.nvidiaModel);
+        }
+      })
+      .catch(() => {
+        // The built-in list stands.
+      })
+      .finally(() => {
+        this.nvidiaLoading = false;
       });
   }
 
@@ -577,16 +627,19 @@ export class TownScene extends Scene {
     const settings = this.ai.settings;
     this.fieldGroqKey.value = settings.groqKey || '';
     this.fieldOpenRouterKey.value = settings.openRouterKey || '';
+    this.fieldNvidiaKey.value = settings.nvidiaKey || '';
     this.fieldHordeKey.value = settings.hordeKey || '';
     this.fillAllModelSelects();
     this.fieldGroqOn.checked = settings.groqOn !== false;
     this.fieldOpenRouterOn.checked = settings.openRouterOn !== false;
+    this.fieldNvidiaOn.checked = settings.nvidiaOn !== false;
     this.fieldHordeOn.checked = settings.hordeOn !== false;
     this.fieldEnabled.checked = Boolean(settings.enabled);
     this.fieldStatus.textContent = '';
     this.settingsEl.style.display = 'flex';
     this.loadGroqModels();
     this.loadOpenRouterModels();
+    this.loadNvidiaModels();
     this.loadHordeModels();
   }
 
@@ -594,11 +647,13 @@ export class TownScene extends Scene {
   readSettingsFromMenu() {
     const groqModel = this.fieldGroqModel.value || '';
     const openRouterModel = this.fieldOpenRouterModel.value || '';
+    const nvidiaModel = this.fieldNvidiaModel.value || '';
     const hordeModel = this.fieldHordeModel.value || '';
     return {
       enabled: this.fieldEnabled.checked,
       groqOn: this.fieldGroqOn.checked,
       openRouterOn: this.fieldOpenRouterOn.checked,
+      nvidiaOn: this.fieldNvidiaOn.checked,
       hordeOn: this.fieldHordeOn.checked,
       groqKey: this.fieldGroqKey.value.trim(),
       groqModel,
@@ -606,6 +661,9 @@ export class TownScene extends Scene {
       openRouterKey: this.fieldOpenRouterKey.value.trim(),
       openRouterModel,
       openRouterModelName: shortNameIn(this.openRouterModels, openRouterModel),
+      nvidiaKey: this.fieldNvidiaKey.value.trim(),
+      nvidiaModel,
+      nvidiaModelName: shortNameIn(this.nvidiaModels, nvidiaModel),
       hordeKey: this.fieldHordeKey.value.trim(),
       hordeModel
     };
@@ -616,13 +674,14 @@ export class TownScene extends Scene {
   /// works before letting it drive.
   testAI() {
     const settings = { ...this.readSettingsFromMenu(), enabled: true };
-    const anyOn = settings.groqOn || settings.openRouterOn || settings.hordeOn;
+    const anyOn = settings.groqOn || settings.openRouterOn || settings.nvidiaOn || settings.hordeOn;
     if (!anyOn) {
-      this.fieldStatus.textContent = 'Turn at least one AI provider back on (Use Groq, Use OpenRouter or Use AI Horde).';
+      this.fieldStatus.textContent = 'Turn at least one AI provider back on (Groq, OpenRouter, NVIDIA or AI Horde).';
       return;
     }
     if (!readyProvider('groq', settings) &&
         !readyProvider('openrouter', settings) &&
+        !readyProvider('nvidia', settings) &&
         !readyProvider('horde', settings)) {
       this.fieldStatus.textContent = 'Add a key and model for one of the AI providers you keep on.';
       return;
@@ -664,9 +723,10 @@ export class TownScene extends Scene {
     saveSettings(settings);
     this.ai.settings = settings;
 
-    const anyOn = settings.groqOn || settings.openRouterOn || settings.hordeOn;
+    const anyOn = settings.groqOn || settings.openRouterOn || settings.nvidiaOn || settings.hordeOn;
     const anyReady = readyProvider('groq', settings) ||
       readyProvider('openrouter', settings) ||
+      readyProvider('nvidia', settings) ||
       readyProvider('horde', settings);
     const missing = settings.enabled && !anyReady;
     this.ai.enabled = settings.enabled && anyReady;
@@ -696,6 +756,9 @@ export class TownScene extends Scene {
     if (this.ai.provider === 'openrouter') {
       return settings.openRouterModelName || shortModelName(settings.openRouterModel) || 'AI';
     }
+    if (this.ai.provider === 'nvidia') {
+      return settings.nvidiaModelName || shortModelName(settings.nvidiaModel) || 'AI';
+    }
     if (this.ai.provider === 'horde') {
       return shortModelName(settings.hordeModel) || 'AI';
     }
@@ -703,7 +766,7 @@ export class TownScene extends Scene {
       return settings.groqModelName || shortModelName(settings.groqModel) || 'AI';
     }
     return settings.groqModelName || settings.openRouterModelName ||
-      shortModelName(settings.hordeModel) || 'AI';
+      settings.nvidiaModelName || shortModelName(settings.hordeModel) || 'AI';
   }
 
   toggleAI() {
@@ -719,6 +782,7 @@ export class TownScene extends Scene {
     const settings = this.ai.settings;
     if (!readyProvider('groq', settings) &&
         !readyProvider('openrouter', settings) &&
+        !readyProvider('nvidia', settings) &&
         !readyProvider('horde', settings)) {
       this.openSettings();
       return;
@@ -1159,8 +1223,10 @@ export class TownScene extends Scene {
           // A model may have been retired since the list was fetched, so
           // fetch the live lists again for the next try.
           this.groqKeyLoaded = '';
+          this.nvidiaKeyLoaded = '';
           this.hordeKeyLoaded = null;
           this.loadGroqModels();
+          this.loadNvidiaModels();
           this.loadHordeModels();
           this.scheduleAI(0.3);
         }
@@ -1435,9 +1501,9 @@ export class TownScene extends Scene {
 
 const hud = () => document.getElementById('hud');
 
-const PROVIDER_NAMES = { groq: 'Groq', openrouter: 'OpenRouter', horde: 'AI Horde' };
+const PROVIDER_NAMES = { groq: 'Groq', openrouter: 'OpenRouter', nvidia: 'NVIDIA', horde: 'AI Horde' };
 
-/// Is this provider switched on and set up to answer? Any of the three can
+/// Is this provider switched on and set up to answer? Any of the four can
 /// be turned off in the menu; AI Horde needs no key, just a model.
 function readyProvider(id, settings) {
   if (id === 'groq') {
@@ -1447,6 +1513,10 @@ function readyProvider(id, settings) {
   if (id === 'openrouter') {
     return settings.openRouterOn !== false &&
       Boolean((settings.openRouterKey || '').trim() && (settings.openRouterModel || '').trim());
+  }
+  if (id === 'nvidia') {
+    return settings.nvidiaOn !== false &&
+      Boolean((settings.nvidiaKey || '').trim() && (settings.nvidiaModel || '').trim());
   }
   return settings.hordeOn !== false && Boolean((settings.hordeModel || '').trim());
 }

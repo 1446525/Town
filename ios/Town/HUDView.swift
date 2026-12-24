@@ -212,8 +212,8 @@ struct HoldButton: View {
     }
 }
 
-/// The settings sheet: keys and vision models for Groq, OpenRouter and AI
-/// Horde, and the switch that lets the AI drive.
+/// The settings sheet: keys and vision models for Groq, OpenRouter, NVIDIA
+/// and AI Horde, and the switch that lets the AI drive.
 struct AISettingsView: View {
     @EnvironmentObject private var controller: GameController
 
@@ -221,7 +221,7 @@ struct AISettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("Groq is asked first, then OpenRouter, then AI Horde, so when one runs into a rate limit the next one takes over. Untick any you do not want (you can turn two off and keep just one). Each turn sends a small picture of the town with a short report. Keys stay on this device and are sent only to their own provider.")
+                    Text("Groq is asked first, then OpenRouter, then NVIDIA, then AI Horde, so when one runs into a rate limit the next one takes over. NVIDIA keys start with nvapi- and come from build.nvidia.com. Untick any you do not want. Each turn sends a small picture of the town with a short report. Keys stay on this device and are sent only to their own provider.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -246,6 +246,19 @@ struct AISettingsView: View {
                         .autocorrectionDisabled()
                     Picker("OpenRouter free vision model", selection: $controller.openRouterModel) {
                         ForEach(controller.openRouterModels) { model in
+                            Text(model.label).tag(model.id)
+                        }
+                    }
+                }
+
+                Section("NVIDIA") {
+                    Toggle("Use NVIDIA", isOn: $controller.nvidiaOn)
+                    SecureField("NVIDIA API key (nvapi-...)", text: $controller.nvidiaKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .onSubmit { controller.loadNvidiaModels() }
+                    Picker("NVIDIA vision model", selection: $controller.nvidiaModel) {
+                        ForEach(controller.nvidiaModels) { model in
                             Text(model.label).tag(model.id)
                         }
                     }

@@ -30,6 +30,9 @@ final class GameController: NSObject, ObservableObject {
     @Published var openRouterKey = ""
     @Published var openRouterModel = ""
     @Published var openRouterOn = true
+    @Published var nvidiaKey = ""
+    @Published var nvidiaModel = ""
+    @Published var nvidiaOn = true
     @Published var hordeKey = ""
     @Published var hordeModel = ""
     @Published var hordeOn = true
@@ -39,6 +42,13 @@ final class GameController: NSObject, ObservableObject {
         AIModel(id: "google/gemma-3-27b-it:free"),
         AIModel(id: "qwen/qwen2.5-vl-72b-instruct:free"),
         AIModel(id: "mistralai/mistral-small-3.2-24b-instruct:free")
+    ]
+    @Published private(set) var nvidiaModels: [AIModel] = [
+        AIModel(id: "meta/llama-3.2-90b-vision-instruct"),
+        AIModel(id: "meta/llama-3.2-11b-vision-instruct"),
+        AIModel(id: "microsoft/phi-4-multimodal-instruct"),
+        AIModel(id: "google/gemma-3-27b-it"),
+        AIModel(id: "qwen/qwen2.5-vl-72b-instruct")
     ]
     @Published private(set) var hordeModels: [AIModel] = []
     @Published var settingsStatus = ""
@@ -98,6 +108,8 @@ final class GameController: NSObject, ObservableObject {
     private var groqKeyLoaded = ""
     private var openRouterLoading = false
     private var openRouterLoaded = false
+    private var nvidiaLoading = false
+    private var nvidiaKeyLoaded = ""
     private var hordeLoading = false
     private var hordeKeyLoaded: String?
 
@@ -121,7 +133,7 @@ final class GameController: NSObject, ObservableObject {
         "R": (.pi / 2) / GameController.turnSpeed
     ]
     private static let aiMinInterval = 6.5
-    private static let providerNames = ["groq": "Groq", "openrouter": "OpenRouter", "horde": "AI Horde"]
+    private static let providerNames = ["groq": "Groq", "openrouter": "OpenRouter", "nvidia": "NVIDIA", "horde": "AI Horde"]
     private static let directions = ["ahead", "ahead-left", "left", "behind-left", "behind", "behind-right", "right", "ahead-right"]
 
     private static let skyKeys: [(at: Double, top: UIColor, mid: UIColor, low: UIColor, horizon: UIColor)] = [
@@ -192,6 +204,7 @@ final class GameController: NSObject, ObservableObject {
         updateAIBadge()
 
         loadOpenRouterModels()
+        loadNvidiaModels()
         loadHordeModels()
         if !aiSettings.groqKey.isEmpty { loadGroqModels() }
 
@@ -747,6 +760,8 @@ final class GameController: NSObject, ObservableObject {
         switch aiProvider {
         case "openrouter":
             return modelName(aiSettings.openRouterModel, in: openRouterModels, fallback: aiSettings.openRouterModelName)
+        case "nvidia":
+            return modelName(aiSettings.nvidiaModel, in: nvidiaModels, fallback: aiSettings.nvidiaModelName)
         case "horde":
             return modelName(aiSettings.hordeModel, in: hordeModels, fallback: aiSettings.hordeModelName)
         case "groq":
@@ -754,6 +769,7 @@ final class GameController: NSObject, ObservableObject {
         default:
             if !aiSettings.groqModelName.isEmpty { return aiSettings.groqModelName }
             if !aiSettings.openRouterModelName.isEmpty { return aiSettings.openRouterModelName }
+            if !aiSettings.nvidiaModelName.isEmpty { return aiSettings.nvidiaModelName }
             if !aiSettings.hordeModelName.isEmpty { return aiSettings.hordeModelName }
             return "AI"
         }
@@ -898,6 +914,9 @@ final class GameController: NSObject, ObservableObject {
         openRouterKey = aiSettings.openRouterKey
         openRouterModel = aiSettings.openRouterModel
         openRouterOn = aiSettings.openRouterOn
+        nvidiaKey = aiSettings.nvidiaKey
+        nvidiaModel = aiSettings.nvidiaModel
+        nvidiaOn = aiSettings.nvidiaOn
         hordeKey = aiSettings.hordeKey
         hordeModel = aiSettings.hordeModel
         hordeOn = aiSettings.hordeOn
@@ -910,15 +929,19 @@ final class GameController: NSObject, ObservableObject {
             settings.enabled = enabled
             settings.groqOn = groqOn
             settings.openRouterOn = openRouterOn
+            settings.nvidiaOn = nvidiaOn
             settings.hordeOn = hordeOn
             settings.groqKey = groqKey
             settings.groqModel = groqModel
             settings.openRouterKey = openRouterKey
             settings.openRouterModel = openRouterModel
+            settings.nvidiaKey = nvidiaKey
+            settings.nvidiaModel = nvidiaModel
             settings.hordeKey = hordeKey
             settings.hordeModel = hordeModel
             settings.groqModelName = modelName(groqModel, in: groqModels, fallback: aiSettings.groqModelName)
             settings.openRouterModelName = modelName(openRouterModel, in: openRouterModels, fallback: aiSettings.openRouterModelName)
+            settings.nvidiaModelName = modelName(nvidiaModel, in: nvidiaModels, fallback: aiSettings.nvidiaModelName)
             settings.hordeModelName = modelName(hordeModel, in: hordeModels, fallback: aiSettings.hordeModelName)
             return settings
         }()
@@ -937,6 +960,7 @@ final class GameController: NSObject, ObservableObject {
         ensureValidSelections()
         loadGroqModels()
         loadOpenRouterModels()
+        loadNvidiaModels()
         loadHordeModels()
     }
 
@@ -947,12 +971,14 @@ final class GameController: NSObject, ObservableObject {
     private func ensureValidSelections() {
         groqModel = selectIfNeeded(groqModel, in: groqModels)
         openRouterModel = selectIfNeeded(openRouterModel, in: openRouterModels)
+        nvidiaModel = selectIfNeeded(nvidiaModel, in: nvidiaModels)
         hordeModel = selectIfNeeded(hordeModel, in: hordeModels)
     }
 
     func reloadModels() {
         loadGroqModels(force: true)
         loadOpenRouterModels(force: true)
+        loadNvidiaModels(force: true)
         loadHordeModels(force: true)
     }
 
@@ -982,6 +1008,21 @@ final class GameController: NSObject, ObservableObject {
             guard !models.isEmpty else { return }
             self.openRouterModels = models
             self.openRouterModel = self.selectIfNeeded(self.openRouterModel, in: models)
+        }
+    }
+
+    func loadNvidiaModels(force: Bool = false) {
+        let key = nvidiaKey.trimmingCharacters(in: .whitespaces)
+        guard !key.isEmpty, !nvidiaLoading, force || key != nvidiaKeyLoaded else { return }
+        nvidiaLoading = true
+        nvidiaKeyLoaded = key
+        Task { [weak self] in
+            let models = await AIClient.fetchNvidiaModels(key: key)
+            guard let self else { return }
+            self.nvidiaLoading = false
+            guard !models.isEmpty else { return }
+            self.nvidiaModels = models
+            self.nvidiaModel = self.selectIfNeeded(self.nvidiaModel, in: models)
         }
     }
 

@@ -26,6 +26,7 @@ struct AISettings: Codable {
     var enabled = false
     var groqOn = true
     var openRouterOn = true
+    var nvidiaOn = true
     var hordeOn = true
     var groqKey = ""
     var groqModel = ""
@@ -33,6 +34,9 @@ struct AISettings: Codable {
     var openRouterKey = ""
     var openRouterModel = ""
     var openRouterModelName = ""
+    var nvidiaKey = ""
+    var nvidiaModel = ""
+    var nvidiaModelName = ""
     var hordeKey = ""
     var hordeModel = ""
     var hordeModelName = ""
@@ -74,6 +78,9 @@ enum AIClient {
     static let groqModelsURL = URL(string: "https://api.groq.com/openai/v1/models")!
     static let openRouterURL = URL(string: "https://openrouter.ai/api/v1/chat/completions")!
     static let openRouterModelsURL = URL(string: "https://openrouter.ai/api/v1/models")!
+    // NVIDIA's build.nvidia.com NIM API speaks the same OpenAI chat shape.
+    static let nvidiaURL = URL(string: "https://integrate.api.nvidia.com/v1/chat/completions")!
+    static let nvidiaModelsURL = URL(string: "https://integrate.api.nvidia.com/v1/models")!
     static let hordeURL = URL(string: "https://oai.aihorde.net/v1/chat/completions")!
     static let hordeModelsURL = URL(string: "https://oai.aihorde.net/v1/models")!
     static let hordeAnonymousKey = "0000000000"
@@ -106,13 +113,16 @@ enum AIClient {
         case "openrouter":
             return settings.openRouterOn && !settings.openRouterKey.trimmingCharacters(in: .whitespaces).isEmpty &&
                 !settings.openRouterModel.trimmingCharacters(in: .whitespaces).isEmpty
+        case "nvidia":
+            return settings.nvidiaOn && !settings.nvidiaKey.trimmingCharacters(in: .whitespaces).isEmpty &&
+                !settings.nvidiaModel.trimmingCharacters(in: .whitespaces).isEmpty
         default:
             return settings.hordeOn && !settings.hordeModel.trimmingCharacters(in: .whitespaces).isEmpty
         }
     }
 
     static func anyReady(_ settings: AISettings) -> Bool {
-        ready("groq", settings) || ready("openrouter", settings) || ready("horde", settings)
+        ready("groq", settings) || ready("openrouter", settings) || ready("nvidia", settings) || ready("horde", settings)
     }
 
     // MARK: Model lists
@@ -129,9 +139,37 @@ enum AIClient {
               let items = json["data"] as? [[String: Any]] else {
             return fallback
         }
-        let vision = /qwen3\.8-27b|qwen3\.6-27b|llama-4-(scout|maverick)|llama-3\.2.*vision/i
+        let vision = "qwen3\\.8-27b|qwen3\\.6-27b|llama-4-(scout|maverick)|llama-3\\.2.*vision"
         let models = items.compactMap { item -> AIModel? in
-            guard let id = item["id"] as? String, id.range(of: vision) != nil else { return nil }
+            guard let id = item["id"] as? String,
+                  id.range(of: vision, options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
+            return AIModel(id: id)
+        }.sorted { $0.id < $1.id }
+        return models.isEmpty ? fallback : models
+    }
+
+    static func fetchNvidiaModels(key: String) async -> [AIModel] {
+        let fallback = [
+            AIModel(id: "meta/llama-3.2-90b-vision-instruct"),
+            AIModel(id: "meta/llama-3.2-11b-vision-instruct"),
+            AIModel(id: "microsoft/phi-4-multimodal-instruct"),
+            AIModel(id: "google/gemma-3-27b-it"),
+            AIModel(id: "qwen/qwen2.5-vl-72b-instruct")
+        ]
+        let trimmed = key.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return fallback }
+        var request = URLRequest(url: nvidiaModelsURL)
+        request.setValue("Bearer \(trimmed)", forHTTPHeaderField: "authorization")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let items = json["data"] as? [[String: Any]] else {
+            return fallback
+        }
+        let vision = "vision|vl|multimodal|gemma-3|llama-4-(scout|maverick)|cosmos"
+        let models = items.compactMap { item -> AIModel? in
+            guard let id = item["id"] as? String,
+                  id.range(of: vision, options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
             return AIModel(id: id)
         }.sorted { $0.id < $1.id }
         return models.isEmpty ? fallback : models
@@ -198,7 +236,7 @@ enum AIClient {
         cool: [String: Double],
         now: Double
     ) async throws -> AIResult {
-        let order = ["groq", "openrouter", "horde"]
+        let order = ["groq", "openrouter", "nvidia", "horde"]
         var errors: [AIRequestError] = []
         var soonest = 0.0
         var limited: (provider: String, seconds: Double)?
@@ -218,6 +256,8 @@ enum AIClient {
                     result = try await askGroq(settings, state: state, image: image)
                 case "openrouter":
                     result = try await askOpenRouter(settings, state: state, image: image)
+                case "nvidia":
+                    result = try await askNvidia(settings, state: state, image: image)
                 default:
                     result = try await askHorde(settings, state: state)
                 }
@@ -275,6 +315,20 @@ enum AIClient {
             ]
         ]
         let (data, _) = try await post(openRouterURL, headers: ["authorization": "Bearer \(settings.openRouterKey.trimmingCharacters(in: .whitespaces))"], body: body, label: "OpenRouter")
+        return (parseActions(readReply(data)), 0, readRawReply(data))
+    }
+
+    private static func askNvidia(settings: AISettings, state: String, image: String?) async throws -> (actions: [Character], wait: Double, reply: String) {
+        let body: [String: Any] = [
+            "model": settings.nvidiaModel.trimmingCharacters(in: .whitespaces),
+            "max_tokens": 64,
+            "temperature": 0,
+            "messages": [
+                ["role": "system", "content": systemPrompt],
+                ["role": "user", "content": userContent(state, image)]
+            ]
+        ]
+        let (data, _) = try await post(nvidiaURL, headers: ["authorization": "Bearer \(settings.nvidiaKey.trimmingCharacters(in: .whitespaces))"], body: body, label: "NVIDIA")
         return (parseActions(readReply(data)), 0, readRawReply(data))
     }
 
